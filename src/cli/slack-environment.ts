@@ -7,15 +7,23 @@ import { HarnessError } from '../domain/errors.js';
 import { parseSlackReceiverConfig, SLACK_THREAD_LIMITS } from '../policy/slack-ingestion.js';
 
 export const SLACK_ENV_FILE_MAX_BYTES = 64_000;
+export const slackAppRotationKeys = ['SLACK_APP_REFRESH_TOKEN', 'SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET'] as const;
+interface AppRotationEnvironment {
+  refreshToken: string;
+  clientId: string | undefined;
+  clientSecret: string | undefined;
+}
 export interface SlackEnvironmentSettings {
   config: SlackReceiverConfig;
   appToken: string | undefined;
   webToken: string | undefined;
   listUserToken?: string;
+  appRotation?: AppRotationEnvironment;
   analysisConfigPath?: string;
 }
 const keys = ['SLACK_WORKSPACE_ID', 'SLACK_TARGET_USER_ID', 'SLACK_CHANNEL_IDS', 'SLACK_LIST_ID', 'SLACK_LIST_IDS', 'SLACK_LIVE_READ_ENABLED',
-  'SLACK_APP_TOKEN', 'SLACK_WEB_TOKEN', 'SLACK_LIST_USER_TOKEN', 'SLACK_ANALYSIS_ENABLED', 'SLACK_LIST_ANALYSIS_ENABLED', 'SLACK_ANALYSIS_CODEX_CONFIG'] as const;
+  'SLACK_APP_TOKEN', 'SLACK_WEB_TOKEN', 'SLACK_LIST_USER_TOKEN', ...slackAppRotationKeys,
+  'SLACK_ANALYSIS_ENABLED', 'SLACK_LIST_ANALYSIS_ENABLED', 'SLACK_ANALYSIS_CODEX_CONFIG'] as const;
 const fail: (code: string) => never = code => { throw new HarnessError(code); };
 const booleanValue = (value: string | undefined, optional = false): boolean => {
   if (optional && value === undefined) return false;
@@ -30,6 +38,12 @@ const tokenValue = (value: string | undefined): string | undefined => {
 const noControls = (value: string): boolean => [...value].every(character => {
   const code = character.codePointAt(0)!; return code >= 32 && code !== 127;
 });
+
+export const readAppRotationEnvironment = (values: Record<string, string | undefined>): AppRotationEnvironment | undefined => {
+  const refreshToken = tokenValue(values['SLACK_APP_REFRESH_TOKEN']);
+  if (!refreshToken) return undefined;
+  return { refreshToken, clientId: tokenValue(values['SLACK_CLIENT_ID']), clientSecret: tokenValue(values['SLACK_CLIENT_SECRET']) };
+};
 
 /** Select only declared Slack settings. Neither this parser nor the file loader modifies process.env. */
 export const parseSlackEnvironment = (input: Record<string, string | undefined>): SlackEnvironmentSettings => {
@@ -57,6 +71,8 @@ export const parseSlackEnvironment = (input: Record<string, string | undefined>)
     const settings: SlackEnvironmentSettings = { config, appToken: tokenValue(values['SLACK_APP_TOKEN']), webToken: tokenValue(values['SLACK_WEB_TOKEN']) };
     const listUserToken = tokenValue(values['SLACK_LIST_USER_TOKEN']);
     if (listUserToken) settings.listUserToken = listUserToken;
+    const rotation = readAppRotationEnvironment(values);
+    if (rotation) settings.appRotation = rotation;
     if (analysisEnabled && (config.channelIds.length > 0 || config.listAnalysisEnabled)) {
       const path = values['SLACK_ANALYSIS_CODEX_CONFIG'];
       if (!path || !isAbsolute(path) || resolve(path) !== path || !noControls(path)) fail('SLACK_INVALID_ENV');

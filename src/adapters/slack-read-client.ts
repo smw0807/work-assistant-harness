@@ -5,6 +5,7 @@ import { parseSlackListAnalysisMessage } from '../policy/slack-list-export.js';
 import { SLACK_THREAD_LIMITS } from '../policy/slack-ingestion.js';
 import { compareSlackTimestamps, isSlackTimestamp } from '../policy/slack-timestamp.js';
 import { validateSlackSocketUrl } from './slack-socket-transport.js';
+import type { SlackAppTokenRotation } from './slack-app-token-rotation.js';
 
 const maxResponseBytes = 262_144;
 const maxRetryDelayMs = 60_000;
@@ -41,6 +42,7 @@ export interface SlackThreadResult {
 
 interface SlackReadOptions {
   appToken?: string;
+  appTokenRotation?: Pick<SlackAppTokenRotation, 'accessToken'>;
   webToken: string;
   allowedListIds?: readonly string[];
   requestTimeoutMs?: number;
@@ -119,9 +121,9 @@ const cancellable = async <T>(operation: Promise<T>, signal?: AbortSignal, onAbo
   });
 };
 
-const readJson = async (response: Response): Promise<Record<string, unknown>> => {
+export const readSlackJson = async (response: Response, maximumBytes = maxResponseBytes): Promise<Record<string, unknown>> => {
   const declaredLength = response.headers.get('content-length');
-  if (declaredLength !== null && Number(declaredLength) > maxResponseBytes) {
+  if (declaredLength !== null && Number(declaredLength) > maximumBytes) {
     await response.body?.cancel();
     throw new HarnessError('SLACK_RESPONSE_TOO_LARGE');
   }
@@ -134,7 +136,7 @@ const readJson = async (response: Response): Promise<Record<string, unknown>> =>
       const { done, value } = await reader.read();
       if (done) break;
       totalBytes += value.byteLength;
-      if (totalBytes > maxResponseBytes) {
+      if (totalBytes > maximumBytes) {
         await reader.cancel();
         throw new HarnessError('SLACK_RESPONSE_TOO_LARGE');
       }
@@ -172,7 +174,16 @@ export class SlackReadClient {
   }
 
   async openSocket(signal?: AbortSignal): Promise<string> {
-    const response = await this.request('socket', new URLSearchParams(), signal);
+    const rotation = this.options.appTokenRotation;
+    const token = rotation ? await rotation.accessToken(signal) : this.options.appToken;
+    const open = (accessToken: string | undefined) => this.request('socket', new URLSearchParams(), signal, accessToken);
+    let response: Record<string, unknown>;
+    try {
+      response = await open(token);
+    } catch (error) {
+      if (!rotation || !(error instanceof HarnessError) || error.code !== 'SLACK_SOCKET_API_TOKEN_EXPIRED') throw error;
+      response = await open(await rotation.accessToken(signal, token));
+    }
     if (typeof response.url !== 'string') throw new HarnessError('SLACK_INVALID_SOCKET_URL');
     return validateSlackSocketUrl(response.url);
   }
@@ -307,14 +318,14 @@ export class SlackReadClient {
     }
   }
 
-  private async request(operation: SlackApiOperation, parameters = new URLSearchParams(), signal?: AbortSignal): Promise<Record<string, unknown>> {
+  private async request(operation: SlackApiOperation, parameters = new URLSearchParams(), signal?: AbortSignal, socketToken?: string): Promise<Record<string, unknown>> {
     const apiUrl = {
       socket: 'https://slack.com/api/apps.connections.open',
       thread: 'https://slack.com/api/conversations.replies',
       identity: 'https://slack.com/api/auth.test',
     }[operation];
     const url = operation === 'thread' ? `${apiUrl}?${parameters.toString()}` : apiUrl;
-    const token = operation === 'socket' ? this.options.appToken : this.options.webToken;
+    const token = operation === 'socket' ? socketToken : this.options.webToken;
     if (!token) throw new HarnessError('SLACK_INVALID_CREDENTIALS');
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       if (signal?.aborted) throw new HarnessError('SLACK_REQUEST_CANCELLED');
@@ -340,7 +351,7 @@ export class SlackReadClient {
               await response.body?.cancel();
               throw new HarnessError('SLACK_HTTP_FAILED');
             }
-            const parsed = await readJson(response);
+            const parsed = await readSlackJson(response);
             if (parsed.ok !== true) throw new HarnessError(apiRejectionCode(operation, parsed));
             return { parsed };
           })(),

@@ -197,13 +197,15 @@ container는 3-B와 같은 nonroot·읽기 전용 root·네트워크 없음·cap
 
 `liveReadEnabled`의 기본값은 `false`다. 실제 수신은 계정·워크스페이스·채널·자료 보관 정책이 별도로 승인된 환경에서만 켠다. 하네스 구현 요청은 실제 회사 계정 연결이나 회사 자료 반출 승인으로 확대하지 않는다. 설정의 승인 확인 값만으로 회사 승인 절차를 대체하지 않는다.
 
-Slack 토큰·네트워크는 수신부에만 제공한다. 조사 worker에는 상속하지 않으며 기존 네트워크·child process 차단을 유지한다. 수신부는 필요한 읽기 API와 전달 확인 ACK만 사용한다. ACK에는 업무 답변을 담지 않고 `response_url`이나 임의 URL을 사용하지 않는다. 외부 모델과 Slack 쓰기 API는 수집 경로에 제공하지 않는다.
+Slack 토큰·네트워크는 수신부에만 제공한다. 조사 worker에는 상속하지 않으며 기존 네트워크·child process 차단을 유지한다. 수신부는 필요한 읽기 API와 전달 확인 ACK를 사용하며, 앱 토큰 자동 갱신을 설정하면 고정 `oauth.v2.access`에 갱신 요청을 보낸다. ACK에는 업무 답변을 담지 않고 `response_url`이나 임의 URL을 사용하지 않는다. 외부 모델과 Slack 쓰기 API는 수집 경로에 제공하지 않는다.
 
 채널 수신 경로는 `auth.test`, `apps.connections.open`, `conversations.replies`를 사용한다. 워크스페이스 확인 후 명시한 리스트가 있으면 수신 worker가 `slackLists.download.start`·`slackLists.download.get`과 해당 리스트의 검증된 Slack 비공개 다운로드 URL을 사용한다. 항목 스레드를 직접 읽을 때는 설정한 리스트 ID에서 정한 파일 대화와 내보내기에서 검증한 항목의 `thread_ts`로 `conversations.replies`를 호출한다. 내보내기와 직접 조회에는 같은 토큰을 사용한다. 리스트 전용 사용자 토큰을 지정하면 해당 토큰으로 워크스페이스와 멘션 대상 사용자를 확인하고, 생략하면 기존 Web API 토큰을 사용한다. 직접 조회 권한이 부족해도 내보내기는 계속한다. 원본은 메모리에서 처리하고 SQLite에는 리스트·항목·댓글 식별자, 스레드 시각, 마지막 답글 시각과 멘션 감지 시각을 기록한다. 리스트 스레드 분석을 명시적으로 켜면 아래 자동 분석 경계를 적용한다. [리스트 조회와 보관](guides/slack.md#리스트-댓글-멘션-감시)
 
-수신부의 Node 네트워크 권한은 프로세스 전체에 적용된다. 목적지는 어댑터의 고정 Slack API·redirect 거부와 정확한 WSS 호스트 검증으로 제한한다. 이 검사를 호스트별 OS 네트워크 격리나 악성 코드 실행 sandbox로 설명하지 않는다. 수신 worker에는 토큰을 환경변수로만 전달한다. 부모 CLI는 `--config`와 함께 현재 프로세스의 토큰 환경변수를 사용하거나, `--env` 또는 명시적 `--env-file`에서 필요한 키만 읽는다. private env-file은 소유자 전용 `0600` 파일이어야 하며 전체 내용을 `process.env`로 주입하지 않는다. 세 설정 방식은 함께 사용할 수 없고 `.env` 자동 탐색도 하지 않는다. 토큰을 CLI 인자·수신 JSON/relay JSON 설정·저장 자료에 넣지 않는다.
+수신부의 Node 네트워크 권한은 프로세스 전체에 적용된다. 목적지는 어댑터의 고정 Slack API·redirect 거부와 정확한 WSS 호스트 검증으로 제한한다. 이 검사를 호스트별 OS 네트워크 격리나 악성 코드 실행 sandbox로 설명하지 않는다. 부모는 수신 worker에 초기 Slack 자격증명을 환경변수로 전달한다. 부모 CLI는 `--config`와 함께 현재 프로세스의 토큰 환경변수를 사용하거나, `--env` 또는 명시적 `--env-file`에서 필요한 키만 읽는다. private env-file은 소유자 전용 `0600` 파일이어야 하며 전체 내용을 `process.env`로 주입하지 않는다. 세 설정 방식은 함께 사용할 수 없고 `.env` 자동 탐색도 하지 않는다. 토큰을 CLI 인자·수신 JSON/relay JSON 설정·이벤트 DB·분석 보고서에 넣지 않는다.
 
 사용자 멘션은 고정 사용자 ID로 확인한다. `app_mention`은 봇 멘션용이므로 사용자 멘션을 대신하지 않는다. 소유자 멘션이나 요청자의 긴급 표현은 실행 승인이 아니다.
+
+채널 수신에서 `SLACK_APP_REFRESH_TOKEN`을 설정하면 수신 worker가 같은 앱의 Client ID·Client Secret으로 인증하고, 갱신된 access token·refresh token과 만료 시각을 한 트랜잭션으로 저장한다. 부모는 소유자 전용 자격증명 디렉터리를 준비한다. 해당 저장소에 대한 권한은 수신 worker에 부여하며, 분석 controller·조사 worker·모델 입력으로 갱신 정보를 전달하지 않는다. [설정과 복구](guides/slack.md#앱-토큰-자동-갱신)
 
 ### 이벤트 처리
 
@@ -222,7 +224,7 @@ Slack 토큰·네트워크는 수신부에만 제공한다. 조사 worker에는 
 
 2026-11-20 사용자가 요청한 범위는 본인 멘션과 해당 스레드의 AI 분석이며 기존 Codex 연결/native 실행을 허용했다. 이 범위의 자동 분석은 `SLACK_ANALYSIS_ENABLED=true`·명시한 native relay 설정과 `slack-listen` 실행으로 켠다. 기존 회사/합성 단건 승인과 실행 승인은 변경하거나 재사용하지 않는다. 자동 분석을 회사 코드 조사·파일 수정·제품 실행·Slack 답장으로 넓히지 않는다.
 
-`--env-file`은 명시된 0600 소유자 파일에서 필요한 키만 읽는다. 전체 파일을 `process.env`에 주입하거나 다른 환경값으로 누락 값을 채우지 않는다. `.env` 자동 탐색·Node 실행 옵션 상속·인증값 출력은 없다. 수신 worker는 Slack 토큰만, 분석 controller는 LANG/TZ/PATH 최소 환경만 받으며 기존 Codex 인증 접근은 relay가 실행 시 처리한다. 기존 native 바이너리 고정·예산·OS 격리와 단건 upstream 호출·토큰 반사 검사를 유지한다.
+`--env-file`은 명시된 0600 소유자 파일에서 필요한 키만 읽는다. 전체 파일을 `process.env`에 주입하거나 다른 환경값으로 누락 값을 채우지 않는다. `.env` 자동 탐색·Node 실행 옵션 상속·인증값 출력은 없다. 수신 worker는 필요한 Slack 자격증명을, 분석 controller는 LANG/TZ/PATH 최소 환경만 받으며 기존 Codex 인증 접근은 relay가 실행 시 처리한다. 기존 native 바이너리 고정·예산·OS 격리와 단건 upstream 호출·토큰 반사 검사를 유지한다.
 
 현재 설치 버전 사용 요청에 따라 `slack-mention-analysis-v1` 입력과 relay-v3 설정에서만 macOS ARM64 Codex `0.167.2`를 선택한다. 등록 SHA-256은 `97bc82fd46f117cf10efb95e6ff0c81dc4784f5797bcdc2cb75093ba09e4def0`이며 실제 파일 hash와 격리 안의 버전 출력을 모두 검사한다. 새 버전의 추가 실행·연결 기능은 비활성화한다. 기존 `0.154.0` 경로와 회사·개인·코드 제안의 버전 조건, 고정 upstream 요청 계약, 모델·125초/16KiB 한도는 변경하지 않는다.
 

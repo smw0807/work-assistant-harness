@@ -1,14 +1,16 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { HarnessError } from '../domain/errors.js';
 import { getSlackListIds, type SlackReceiverConfig } from '../domain/slack.js';
 import { parseSlackReceiverConfig } from '../policy/slack-ingestion.js';
-import { acquireRuntimeLease, assertSafeEventFile, defaultDataDirectory, prepareDataDirectory, safeReadFlag } from './runtime.js';
-import { parseSlackEnvironment, readSlackEnvironmentFile, type SlackEnvironmentSettings } from './slack-environment.js';
+import { acquireRuntimeLease, assertSafeEventFile, defaultDataDirectory, isInside, prepareDataDirectory, safeReadFlag } from './runtime.js';
+import { parseSlackEnvironment, readAppRotationEnvironment, readSlackEnvironmentFile, type SlackEnvironmentSettings } from './slack-environment.js';
+import { prepareSlackAppTokenDirectory } from '../adapters/slack-app-token-store.js';
 import { runSlackAnalysisPair } from './slack-analysis-supervisor.js';
 import { appendSlackAnalysisResults } from './slack-analysis-results.js';
 import { hasSlackSourceMigration } from '../adapters/slack-source-metadata.js';
@@ -23,6 +25,7 @@ export interface SlackWorkerOptions {
   config: SlackReceiverConfig;
   analysisConfigPath?: string;
   analysisHandoff?: true;
+  appTokenDirectory?: string;
 }
 
 export const slackUsage = 'pnpm harness slack-replay [--events <synthetic-json>] [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-list [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-inspect <channel-or-list-id> <message-ts> [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-listen (--config <json> | --env | --env-file <private-env>) [--data-dir <private-directory>]';
@@ -75,6 +78,7 @@ export const runSlackCommand = async (args: string[]): Promise<void> => {
   const { options, environment } = await parseArguments(args, sourceRoot);
   const live = options.command === 'slack-listen';
   const receiverEnvironment: Record<string, string> = { LANG: 'C.UTF-8', TZ: 'UTC' };
+  let appTokenDirectory: string | undefined;
   if (live) {
     const appToken = environment ? environment.appToken : process.env['SLACK_APP_TOKEN'];
     const webToken = environment ? environment.webToken : process.env['SLACK_WEB_TOKEN'];
@@ -83,6 +87,18 @@ export const runSlackCommand = async (args: string[]): Promise<void> => {
       if (!appToken || !webToken) throw new HarnessError('SLACK_TOKENS_REQUIRED');
       receiverEnvironment['SLACK_APP_TOKEN'] = appToken;
       receiverEnvironment['SLACK_WEB_TOKEN'] = webToken;
+      const rotation = environment ? environment.appRotation : readAppRotationEnvironment(process.env);
+      if (rotation) {
+        if (!rotation.clientId || !rotation.clientSecret) throw new HarnessError('SLACK_APP_ROTATION_CLIENT_CREDENTIALS_REQUIRED');
+        const directory = join(homedir(), '.config', 'work-assistant-harness', 'slack-app-tokens');
+        if ([sourceRoot, options.dataDirectory].some(root => isInside(root, directory) || isInside(directory, root))) {
+          throw new HarnessError('SLACK_APP_TOKEN_DIRECTORY_OVERLAP');
+        }
+        appTokenDirectory = await prepareSlackAppTokenDirectory(directory);
+        receiverEnvironment['SLACK_APP_REFRESH_TOKEN'] = rotation.refreshToken;
+        receiverEnvironment['SLACK_CLIENT_ID'] = rotation.clientId;
+        receiverEnvironment['SLACK_CLIENT_SECRET'] = rotation.clientSecret;
+      }
     }
     if (getSlackListIds(options.config).length > 0) {
       if (listUserToken) receiverEnvironment['SLACK_LIST_USER_TOKEN'] = listUserToken;
@@ -107,6 +123,10 @@ export const runSlackCommand = async (args: string[]): Promise<void> => {
     if (options.eventsPath) permissions.push(safeReadFlag(options.eventsPath));
     if (live) permissions.push('--allow-net');
     const { analysisConfigPath, ...receiverOptions } = options;
+    if (appTokenDirectory) {
+      permissions.push(safeReadFlag(appTokenDirectory), `--allow-fs-write=${appTokenDirectory}`);
+      receiverOptions.appTokenDirectory = appTokenDirectory;
+    }
     if (live && analysisConfigPath) receiverOptions.analysisHandoff = true;
     const workerArgs = [...permissions, join(sourceRoot, 'dist', 'src', 'cli', 'slack-worker.js'), JSON.stringify(receiverOptions)];
     if (!live) {

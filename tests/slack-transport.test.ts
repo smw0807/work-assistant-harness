@@ -70,6 +70,23 @@ test('Slack API는 고정 읽기 메서드와 Authorization 헤더만 사용하�
   assert.equal('postMessage' in client, false);
 });
 
+test('소켓 토큰 만료 시 거부된 값으로 한 번만 갱신하고 workspace 조회에는 web 토큰을 사용한다', async () => {
+  const rejected: (string | undefined)[] = [];
+  const tokens: string[] = [];
+  const client = new SlackReadClient({ ...credentials, appTokenRotation: { accessToken: async (_signal, expired) => {
+    rejected.push(expired);
+    return expired ? 'replacement' : 'cached';
+  } } }, { fetch: async (url, init) => {
+    tokens.push(new Headers(init?.headers).get('authorization')!);
+    if (String(url).endsWith('/auth.test')) return jsonResponse({ ok: true, team_id: 'T_LOCAL' });
+    return jsonResponse({ ok: false, error: 'token_expired' });
+  } });
+  await client.verifyWorkspace('T_LOCAL');
+  await assert.rejects(client.openSocket(), hasCode('SLACK_SOCKET_API_TOKEN_EXPIRED'));
+  assert.deepEqual(rejected, [undefined, 'cached']);
+  assert.deepEqual(tokens, [`Bearer ${credentials.webToken}`, 'Bearer cached', 'Bearer replacement']);
+});
+
 test('등록된 리스트의 부모를 제외하고 oldest 이후의 답글을 정밀도 손실 없이 페이지별로 읽는다', async () => {
   const listId = 'FSYNTH', channel = 'CSYNTH', threadTs = '1700000000.000001';
   const oldest = '1700000000.1234567890';
@@ -533,6 +550,29 @@ test('재연결은 새 URL을 얻고 공백과 제한된 backoff를 기록한다
   assert.deepEqual(waits, [1000]);
   assert.deepEqual(connections, ['connected:SLACK_SOCKET_CONNECTED', 'gap:SLACK_SOCKET_REFRESH', 'connected:SLACK_SOCKET_CONNECTED']);
   assert.equal(sockets[1]?.sent.length, 1);
+});
+
+test('여러 시간마다 정상 소켓이 교체되어도 연속 실패 재연결 한도는 유지된다', async context => {
+  let now = 0;
+  context.mock.method(Date, 'now', () => now);
+  const controller = new AbortController();
+  const gaps: string[] = [];
+  let connections = 0;
+  const transport = new SlackSocketTransport({ openSocket: async () => socketUrl }, {
+    maxReconnects: 1, sleep: async () => {}, createSocket: () => {
+      const socket = new FakeSocket();
+      setImmediate(() => {
+        socket.open();
+        connections++;
+        if (connections === 4) { controller.abort(); return; }
+        now += 3_600_000;
+        socket.receive({ type: 'disconnect', reason: 'refresh_requested' });
+      });
+      return socket;
+    },
+  });
+  await transport.run(async () => {}, controller.signal, (state, detail) => { if (state === 'gap') gaps.push(detail); });
+  assert.deepEqual(gaps, Array(3).fill('SLACK_SOCKET_REFRESH'));
 });
 
 test('잘못된 socket 입력과 큐 포화는 ACK 없이 연결을 닫는다', async () => {

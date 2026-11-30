@@ -317,6 +317,18 @@ test('CLI가 채널과 리스트 구성에 맞는 토큰만 수신 환경에 넣
   check(['--env'], { ...listsOnly, ...tokens }, [user]);
   const file = await privateFile(directory, environmentText({ ...listsOnly, [web]: tokens[web] }));
   check(['--env-file', file], tokens, [web]);
+  const rotate = { SLACK_APP_REFRESH_TOKEN: 'synthetic-test-token-refresh', SLACK_CLIENT_ID: 'synthetic-test-token-client',
+    SLACK_CLIENT_SECRET: 'synthetic-test-token-secret' };
+  const rotationKeys = Object.keys(rotate);
+  check(['--env'], { HOME: directory, ...live, ...tokens, ...rotate }, [app, web, ...rotationKeys]);
+  check(['--env'], { HOME: directory, ...listsOnly, ...tokens, ...rotate }, [user]);
+  const rotateFile = await privateFile(directory, environmentText({ ...live, ...tokens, ...rotate }), 'rotating.env');
+  check(['--env-file', rotateFile], { HOME: directory }, [app, web, ...rotationKeys]);
+  const incomplete = await privateFile(directory, environmentText({ ...live, ...tokens, SLACK_APP_REFRESH_TOKEN: rotate.SLACK_APP_REFRESH_TOKEN }), 'incomplete.env');
+  const failure = cli(['slack-listen', '--env-file', incomplete], join(directory, 'runtime'), rotate);
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /SLACK_APP_ROTATION_CLIENT_CREDENTIALS_REQUIRED/);
+  assert.doesNotMatch(failure.stdout + failure.stderr, /synthetic-test-token/);
   const config = await privateFile(directory, JSON.stringify(parseSlackEnvironment(listsOnly).config), 'lists.json');
   check(['--config', config], { [user]: tokens[user] }, [user]);
   for (const missing of [app, web]) {

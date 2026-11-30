@@ -82,6 +82,10 @@ test('모델 전달 전 합성 비밀을 마스킹하고 반복 마스킹은 안
     assert.equal(containsSensitiveText(value), true);
     assert.equal(containsSensitiveText(redactSensitiveText(value)), false);
   }
+  for (const prefix of ['xoxe.xapp-', 'xoxe-']) {
+    const token = `${prefix}1-synthetic_token+payload/with.padding==`;
+    assert.equal(redactSensitiveText(`received ${token} today`), 'received [REDACTED] today');
+  }
 });
 
 test('로컬 fixture와 필터 경계·중복 이벤트 자료를 제공한다', async () => {

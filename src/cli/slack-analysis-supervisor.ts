@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { HarnessError } from '../domain/errors.js';
 import { isSlackSnapshotMessage } from './slack-analysis-ipc.js';
+import { slackAppRotationKeys } from './slack-environment.js';
 
-const shutdownGraceMs = 6500;
 const readyTimeoutMs = 15_000;
 interface SupervisedChild { process: ChildProcess; closed: boolean }
 
@@ -14,6 +14,8 @@ export const runSlackAnalysisPair = async (
   sourceRoot: string,
   receiverEnvironment: Record<string, string>,
 ): Promise<void> => new Promise((resolveRun, reject) => {
+  // Slack may already have redeemed the refresh token. Let its bounded 10s request commit before killing the receiver.
+  const shutdownGraceMs = receiverEnvironment['SLACK_APP_REFRESH_TOKEN'] ? 15_000 : 6500;
   const children: SupervisedChild[] = [];
   let launching = true;
   let stopping = false;
@@ -77,7 +79,7 @@ export const runSlackAnalysisPair = async (
   try {
     // Copy an allowlist even for the receiver so callers cannot accidentally forward ambient execution options.
     const receiverEnv: Record<string, string> = { LANG: 'C.UTF-8', TZ: 'UTC' };
-    for (const key of ['SLACK_APP_TOKEN', 'SLACK_WEB_TOKEN', 'SLACK_LIST_USER_TOKEN']) {
+    for (const key of ['SLACK_APP_TOKEN', 'SLACK_WEB_TOKEN', 'SLACK_LIST_USER_TOKEN', ...slackAppRotationKeys]) {
       if (receiverEnvironment[key] !== undefined) receiverEnv[key] = receiverEnvironment[key]!;
     }
     const analysis = startChild(analysisArgs, { LANG: 'C.UTF-8', TZ: 'UTC', PATH: '/usr/bin:/bin' });

@@ -65,7 +65,13 @@ export class SlackSocketTransport {
       try {
         const url = validateSlackSocketUrl(await this.openSocket(signal));
         if (signal.aborted) return;
-        reason = await this.receive(this.createSocket(url), onEnvelope, signal, onConnection);
+        let connectedAt: number | undefined;
+        reason = await this.receive(this.createSocket(url), onEnvelope, signal, (state, detail) => {
+          connectedAt = Date.now();
+          onConnection(state, detail);
+        });
+        // 정상 세션을 수 시간마다 교체하는 Slack의 동작이 연속 재연결 실패 한도를 소진하지 않게 한다.
+        if (connectedAt !== undefined && Date.now() - connectedAt >= 60_000) attempt = 0;
       } catch (error: unknown) {
         reason = error instanceof HarnessError ? error.code : 'SLACK_SOCKET_CONNECTION_FAILED';
       }

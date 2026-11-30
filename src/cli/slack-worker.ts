@@ -3,6 +3,8 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { join } from 'node:path';
 import { SlackReadClient } from '../adapters/slack-read-client.js';
+import { SlackAppTokenStore } from '../adapters/slack-app-token-store.js';
+import { SlackAppTokenRotation } from '../adapters/slack-app-token-rotation.js';
 import { SlackListExportClient } from '../adapters/slack-list-export.js';
 import { SlackSocketTransport } from '../adapters/slack-socket-transport.js';
 import { SqliteSlackInbox } from '../adapters/sqlite-slack-inbox.js';
@@ -16,6 +18,7 @@ import { getSlackListIds, type SlackCollectedRequest, type SlackInbox } from '..
 import { parseSlackReceiverConfig } from '../policy/slack-ingestion.js';
 import type { SlackWorkerOptions } from './slack.js';
 import { assertSlackReceiverPermissions } from './runtime.js';
+import { readAppRotationEnvironment, slackAppRotationKeys } from './slack-environment.js';
 
 const INBOX = Symbol('SlackInbox');
 @Module({})
@@ -36,13 +39,21 @@ const run = async (): Promise<void> => {
   const channelEnabled = options.config.channelIds.length > 0;
   const listIds = getSlackListIds(options.config);
   const listUserToken = listIds.length > 0 ? process.env['SLACK_LIST_USER_TOKEN'] : undefined;
+  let appTokenRotation: SlackAppTokenRotation | undefined;
+  if (live && channelEnabled && options.appTokenDirectory) {
+    const credentials = readAppRotationEnvironment(process.env);
+    if (!appToken || !credentials?.clientId || !credentials.clientSecret) throw new HarnessError('SLACK_APP_ROTATION_CLIENT_CREDENTIALS_REQUIRED');
+    const store = new SlackAppTokenStore(options.appTokenDirectory, credentials.clientId, { accessToken: appToken, refreshToken: credentials.refreshToken });
+    appTokenRotation = new SlackAppTokenRotation(store, { clientId: credentials.clientId, clientSecret: credentials.clientSecret });
+  }
   const client = live && (channelEnabled || !listUserToken)
-    ? new SlackReadClient({ ...(appToken ? { appToken } : {}), webToken }) : null;
+    ? new SlackReadClient({ ...(appToken ? { appToken } : {}), ...(appTokenRotation ? { appTokenRotation } : {}), webToken }) : null;
   const listClient = live && listIds.length > 0 ? new SlackListExportClient(listUserToken || webToken) : null;
   const listThreads = listClient ? new SlackReadClient({ webToken: listUserToken || webToken, allowedListIds: listIds }) : null;
   delete process.env['SLACK_APP_TOKEN'];
   delete process.env['SLACK_WEB_TOKEN'];
   delete process.env['SLACK_LIST_USER_TOKEN'];
+  for (const key of slackAppRotationKeys) delete process.env[key];
   const threads: SlackThreadReader = client ? {
     readThread: (channel, ts, limits) => client.readThread(channel, ts, limits, controller.signal),
   } : {
@@ -165,6 +176,12 @@ const run = async (): Promise<void> => {
             notice => process.stdout.write(`${JSON.stringify({ event: 'slack-list-poll', ...notice })}\n`)));
         }
         if (channelEnabled && client) {
+          const channelStopped = new AbortController();
+          if (appTokenRotation) {
+            activeSources.push(appTokenRotation.maintain(AbortSignal.any([controller.signal, channelStopped.signal]), reason => {
+              process.stderr.write(`${reason}\n`);
+            }));
+          }
           const socket = new SlackSocketTransport(client).run(async (envelope, acknowledge) => {
             if (drainFailure) throw drainFailure;
             await service.receive(envelope, acknowledge);
@@ -176,13 +193,14 @@ const run = async (): Promise<void> => {
           activeSources.push(socket.catch((error: unknown) => {
             if (!listClient || !(error instanceof HarnessError) || error.code !== 'SLACK_RECONNECT_LIMIT') throw error;
             process.stdout.write(`${JSON.stringify({ event: 'slack-channel-stopped', reason: error.code })}\n`);
-          }));
+          }).finally(() => { channelStopped.abort(); }));
         }
         await Promise.all(activeSources);
       } finally {
         controller.abort();
         clearInterval(retentionTimer);
         await Promise.allSettled(activeSources);
+        await appTokenRotation?.waitForIdle();
         if (followup) await followup;
         if (channelEnabled) await service.drain();
         process.off('SIGINT', stop);

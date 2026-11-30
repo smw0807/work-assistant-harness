@@ -7,6 +7,7 @@
 [문서 목록](../README.md) · [보안과 승인](../security-and-approval.md)
 
 - [단계 2 Slack 읽기 수신](#단계-2-slack-읽기-수신)
+- [앱 토큰 자동 갱신](#앱-토큰-자동-갱신)
 - [리스트 댓글 멘션 감시](#리스트-댓글-멘션-감시)
 - [Slack 본인 멘션 자동 분석](#slack-본인-멘션-자동-분석)
 - [연결 문제 해결](#연결-문제-해결)
@@ -52,9 +53,28 @@ Slack 메시지·댓글 본문과 스레드 대화는 메모리에서 처리합�
 
 새 버전이 기존 수신 DB를 처음 열면 이전에 보관한 채널 메시지·스레드 본문과 리스트 댓글 발췌문을 제거합니다. 기존 분석 보고서는 해당 요청의 허용 범위, revision, 입력 해시와 보관 기한을 검증할 수 있을 때 조회할 수 있습니다. 수신 기록 보관 기간은 기본 24시간이며 설정 범위는 1~168시간입니다. 중복 방지 키·revision·삭제 표시는 DB 수명 동안 유지합니다. 기존 백업과 별도로 내보낸 파일은 이 변경의 적용 범위 밖에 있습니다.
 
+## 앱 토큰 자동 갱신
+
+채널을 감시할 때 Slack 앱의 **Basic Information → App-Level Tokens**에서 발급된 두 값을 사용합니다. 같은 앱의 **Basic Information → App Credentials**에서 Client ID와 Client Secret을 확인하세요. `slack-listen --env-file`은 지정한 비공개 파일에서, `--env`와 `--config`는 실행 환경에서 아래 값을 읽습니다. [Slack 앱 토큰](https://docs.slack.dev/authentication/tokens/#rotating-app-level-tokens)
+
+| 설정 | Slack에서 복사할 값 |
+| --- | --- |
+| `SLACK_APP_TOKEN` | `connections:write`가 있는 앱의 회전형 **Access token** (`xoxe.xapp-…`) |
+| `SLACK_APP_REFRESH_TOKEN` | 함께 발급된 **Refresh token** (`xoxe-…`) |
+| `SLACK_CLIENT_ID` | **Client ID** |
+| `SLACK_CLIENT_SECRET` | **Client Secret** |
+
+해당 토큰 쌍으로 처음 채널 수신을 시작하면 하네스가 `oauth.v2.access`로 새 토큰 쌍과 만료 시간을 받습니다. 이후에는 만료 5분 전에 재발급하고, Slack이 발급한 **새 refresh token**을 다음 갱신에 사용합니다. 장기 앱 토큰(`xapp-…`)을 쓰면 앱 인증에는 `SLACK_APP_TOKEN` 하나면 됩니다. `SLACK_WEB_TOKEN`과 `SLACK_LIST_USER_TOKEN`은 별도로 관리합니다. [Slack 갱신 방식](https://docs.slack.dev/authentication/using-token-rotation/)
+
+갱신한 토큰 쌍과 만료 시각은 `~/.config/work-assistant-harness/slack-app-tokens/`의 소유자 전용 저장소에 보관합니다. 같은 OS 계정에서 재시작할 때는 처음 입력한 설정을 그대로 사용하세요. 수신기가 저장소에서 최신 토큰을 이어서 사용하므로 env 파일을 주기적으로 편집할 필요가 없습니다. 저장소를 잃었거나 Slack에서 토큰을 철회했다면 App-Level Tokens에서 새 쌍을 발급하고 `SLACK_APP_TOKEN`과 `SLACK_APP_REFRESH_TOKEN`을 함께 교체한 뒤 다시 시작하세요.
+
+- `SLACK_APP_ROTATION_CLIENT_CREDENTIALS_REQUIRED`가 나오면 refresh token을 넣은 설정에 `SLACK_CLIENT_ID`와 `SLACK_CLIENT_SECRET`을 모두 추가하세요.
+- `SLACK_APP_REFRESH_REJECTED`가 나오면 같은 앱의 Client ID·Client Secret과 최신 refresh token을 사용했는지 확인하세요.
+- `SLACK_APP_REFRESH_OUTCOME_UNKNOWN`은 요청 결과를 확인할 수 없다는 뜻입니다. Slack이 기존 refresh token을 이미 교환했을 수 있으므로 새 토큰 쌍을 발급해 복구하세요.
+
 ## 리스트 댓글 멘션 감시
 
-Slack에서 감시할 리스트를 열고 주소 `/client/T…/unified-files/list/F…`의 마지막 `F…` ID를 복사합니다. `pnpm start`로 실행한다면 `package.json`의 `--env-file`이 가리키는 비공개 `slack.env`에 아래처럼 **한 줄**로 저장합니다. 같은 파일에서 같은 키를 여러 번 정의하면 마지막 값이 적용됩니다.
+Slack에서 감시할 리스트를 열고 주소 `/client/T…/unified-files/list/F…`의 마지막 `F…` ID를 복사합니다. `pnpm start`로 실행한다면 `package.json`의 `--env-file`이 가리키는 비공개 설정 파일에 아래처럼 **한 줄**로 저장합니다. 같은 파일에서 같은 키를 여러 번 정의하면 마지막 값이 적용됩니다.
 
 ```dotenv
 SLACK_LIST_ID=FEXAMPLE,FSECOND
@@ -134,13 +154,13 @@ pnpm harness slack-list --env-file /absolute/private/path/slack.env --data-dir /
 pnpm harness slack-inspect <channel-id> <message-ts> --env-file /absolute/private/path/slack.env --data-dir /absolute/private/path/slack-data
 ```
 
-`package.json`의 `start`는 특정 사용자의 env·data 절대 경로를 담은 로컬 편의 스크립트입니다. 다른 환경에서는 위처럼 자신의 파일과 저장 위치를 명시한 `pnpm harness slack-listen` 명령을 사용합니다.
+`package.json`의 `start`는 env·data 경로를 지정한 로컬 편의 스크립트입니다. 다른 환경에서는 위처럼 자신의 파일과 저장 위치를 명시한 `pnpm harness slack-listen` 명령을 사용합니다.
 
 분석 설정과 native 바이너리의 정적 준비 검사를 마친 후 수신을 시작합니다. foreground로 동작하므로 터미널의 `Ctrl+C`로 종료할 수 있습니다. Slack 앱의 Socket Mode·읽기 scope·대상 채널 접근은 준비되어 있어야 합니다. 공개 채널 메시지는 `message.channels`를 구독하고 본인 `<@사용자ID>`를 필터링합니다. 앱 멘션인 `app_mention`과 구분합니다. [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), [채널 메시지 이벤트](https://docs.slack.dev/reference/events/message.channels/), [스레드 읽기 권한](https://docs.slack.dev/reference/methods/conversations.replies/)
 
 자동 분석은 이번 실행이 시작된 뒤 수신하고 완전하게 수집한 멘션/스레드만 처리합니다. 부분 스레드, 재연결 이전 문맥, 과거 수신 기록은 자동 전송하지 않습니다. 중복 요청·같은 revision은 한 번만 시도하고 실패/중단 뒤 자동 재시도하지 않습니다. 자동 분석 전용 추가 한도는 동시 1건·runtime별 UTC 하루 20시도이며 불완전/잘못된 입력의 차단도 시도에 포함합니다. 일일 한도에 도달하면 분석 대기 중인 본문을 메모리에서 지웁니다. 재시작하거나 날짜가 바뀌어도 수신 DB에서 본문을 복원해 자동으로 재분석하지 않습니다.
 
-수신 worker에는 Slack 토큰만, 분석 controller에는 최소 환경만 전달합니다. 기존 native sandbox·고정 목적지 broker·빈 tools·단건 호출 계약을 재사용하며 회사 코드·다른 파일·제품 명령·Slack 답장은 분석에 포함되지 않습니다. 요청자의 메시지는 분석 자료이며 실행 권한이 아닙니다. 설정의 `SLACK_ANALYSIS_ENABLED=true`와 명시적인 listen 실행은 이 한정된 자동 분석을 켜는 조작이며 기존 회사 수정 승인이나 단건 조사 승인을 재사용하지 않습니다.
+수신 worker에 필요한 Slack 자격증명을 전달하고, 분석 controller에는 최소 환경을 전달합니다. 기존 native sandbox·고정 목적지 broker·빈 tools·단건 호출 계약을 재사용하며 회사 코드·다른 파일·제품 명령·Slack 답장은 분석에 포함되지 않습니다. 요청자의 메시지는 분석 자료이며 실행 권한이 아닙니다. 설정의 `SLACK_ANALYSIS_ENABLED=true`와 명시적인 listen 실행은 이 한정된 자동 분석을 켜는 조작이며 기존 회사 수정 승인이나 단건 조사 승인을 재사용하지 않습니다.
 
 표준 출력의 `slack-analysis` 이벤트에서 진행 상태를 확인하고, `slack-inspect`의 `analysis.results`에서 한국어 요약·근거·불확실성·답변 초안·추가 질문을 검토합니다. `slack-list`는 보고서 본문 없이 상태만 표시합니다. 결과는 private `slack-analysis.sqlite`에 보관하며 원래 Slack 본문을 분석 DB에 추가 복제하지 않습니다. 보고서 본문은 수신 기록의 보관 기한과 분석 시작 후 24시간 중 먼저 도래하는 때 제거하고, 중복 방지 metadata는 유지합니다. 실행 중 편집·삭제·멘션 제거·연결 공백은 진행 중 호출의 취소를 요청하고 오래된 결과의 게시를 막습니다. 이미 외부 전송한 내용을 되돌리지는 못합니다. 수신하지 못한 변경이나 의미적 정답까지 검증했다는 뜻은 아닙니다.
 
@@ -155,7 +175,7 @@ pnpm harness slack-inspect <channel-id> <message-ts> --env-file /absolute/privat
 | `checks.analysis: not_run` | 수신 worker 자체의 범위 표시. 별도 분석 controller가 비활성이라는 뜻은 아님 |
 | `--allow-net`의 `ExperimentalWarning` | Node 권한 기능 안내이며 이 경고 자체가 연결 실패나 프로세스 종료의 원인은 아님 |
 
-`SLACK_API_REJECTED` 등의 이유로 `gap`이 반복되고 `SLACK_RECONNECT_LIMIT` 뒤 `SLACK_ANALYSIS_PAIR_FAILED`로 끝났다면, 앞선 API 거부로 재연결 한도를 소진하여 수신·분석 묶음이 종료된 흐름입니다. 마지막 오류만으로 Codex 실패라고 판단하지 않습니다. 재연결 횟수와 분석 재시도·시간 한도는 그대로 유지합니다.
+`SLACK_API_REJECTED` 등의 이유로 `gap`이 반복되고 `SLACK_RECONNECT_LIMIT` 뒤 `SLACK_ANALYSIS_PAIR_FAILED`로 끝났다면, 앞선 API 거부로 재연결 한도를 소진하여 수신·분석 묶음이 종료된 흐름입니다. 마지막 오류만으로 Codex 실패라고 판단하지 않습니다. 소켓 연결이 1분 이상 유지되면 연속 재연결 시도 횟수를 초기화합니다. 장시간 정상 수신 중 Slack이 요청한 소켓 교체는 이렇게 처리합니다.
 
 확인된 공식 오류만 고정 코드로 구분합니다. `SLACK_SOCKET_API_*`는 `apps.connections.open` 단계이며 인증 확인·스레드 조회는 각각 별도 접두사를 사용합니다. 미확인 응답값은 그대로 출력하지 않고 기존 `SLACK_API_REJECTED`로 남깁니다.
 
@@ -163,13 +183,13 @@ pnpm harness slack-inspect <channel-id> <message-ts> --env-file /absolute/privat
 | --- | --- |
 | `SLACK_SOCKET_API_INVALID_AUTH` | 앱 토큰의 유효성 |
 | `SLACK_SOCKET_API_MISSING_SCOPE` | 해당 앱 토큰의 `connections:write` |
-| `SLACK_SOCKET_API_NOT_ALLOWED_TOKEN_TYPE` | app-level `xapp-` 토큰을 사용했는지 |
+| `SLACK_SOCKET_API_NOT_ALLOWED_TOKEN_TYPE` | app-level access token(`xapp-…` 또는 `xoxe.xapp-…`)을 사용했는지 |
 | `SLACK_SOCKET_API_TOKEN_EXPIRED` / `SLACK_SOCKET_API_TOKEN_REVOKED` | 토큰 만료·철회 여부 |
 | `SLACK_SOCKET_API_NOT_AUTHED` / `SLACK_SOCKET_API_MISSING_ARGS` | 필요한 토큰이 전달됐는지 |
 | `SLACK_SOCKET_API_ACCOUNT_INACTIVE` / `SLACK_SOCKET_API_ACCESS_DENIED` | 계정·workspace 상태와 접근 제한 |
 | `SLACK_SOCKET_API_ACCESSLIMITED` / `SLACK_SOCKET_API_FORBIDDEN_TEAM` | 네트워크·팀의 API 이용 제한 |
 
-Slack 앱의 **Basic Information → App-Level Tokens**에서 `connections:write`가 있는 `xapp-` 토큰을, **Socket Mode → Enable Socket Mode**에서 활성화를 확인합니다. `SLACK_APP_TOKEN`과 스레드 조회용 `SLACK_WEB_TOKEN`은 역할이 다릅니다. [앱 토큰 설정](https://docs.slack.dev/tools/python-slack-sdk/socket-mode/index.html), [연결 권한](https://docs.slack.dev/reference/scopes/connections.write/), [공식 오류 목록](https://docs.slack.dev/reference/methods/apps.connections.open/)
+Slack 앱의 **Basic Information → App-Level Tokens**에서 앱 토큰의 `connections:write` 권한을, **Socket Mode → Enable Socket Mode**에서 활성화를 확인합니다. `SLACK_APP_TOKEN`은 소켓 연결에, `SLACK_WEB_TOKEN`은 스레드 조회에 쓰입니다. [앱 토큰 설정](https://docs.slack.dev/authentication/tokens/#app-level-tokens) · [연결 권한](https://docs.slack.dev/reference/scopes/connections.write/) · [공식 오류 목록](https://docs.slack.dev/reference/methods/apps.connections.open/)
 
 `starting`은 Web API 인증 확인 결과이지 앱 토큰이나 스레드 읽기 권한까지 검증한 결과가 아닙니다. Socket Mode 비활성화를 특정 API 오류 코드 하나로 단정하지 않습니다. [인증 확인](https://docs.slack.dev/reference/methods/auth.test/), [Socket Mode 동작](https://docs.slack.dev/apis/events-api/using-socket-mode/)
 
