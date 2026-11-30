@@ -150,6 +150,54 @@ const safeError = (error: unknown): HarnessError => {
   return new HarnessError(`SLACK_ANALYSIS_${typeof code === 'number' && [5, 6].includes(code & 0xff) ? 'BUSY' : 'INVALID_STORAGE'}`);
 };
 
+const validateLedgerHeader = (database: DatabaseSync, owner: string, location: string): string | null => {
+  if (database.prepare('PRAGMA application_id').get()?.application_id !== applicationId
+    || database.prepare('PRAGMA user_version').get()?.user_version !== 1
+    || database.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') fail('INVALID_STORAGE');
+  const objects = database.prepare("SELECT name, type, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
+  const expected = new Map([['slack_analysis_store', metaSchema], ['slack_analysis_runs', recordsSchema]]);
+  if (objects.length !== expected.size || objects.some(row => typeof row.name !== 'string' || row.type !== 'table' || typeof row.sql !== 'string'
+    || row.sql.replace(/\s+/gu, ' ').trim() !== expected.get(row.name)?.replace(/\s+/gu, ' ').trim())) fail('INVALID_STORAGE');
+  const rows = database.prepare('SELECT singleton, owner_id, location_hash, last_seen_at, metadata_hash FROM slack_analysis_store LIMIT 2').all();
+  const value = rows[0];
+  if (rows.length !== 1 || value!.singleton !== 1 || value!.owner_id !== owner || value!.location_hash !== location
+    || value!.last_seen_at !== null && !isTime(value!.last_seen_at)
+    || value!.metadata_hash !== hash([owner, location, value!.last_seen_at])) fail('INVALID_STORAGE');
+  return value!.last_seen_at as string | null;
+};
+
+const validateLedgerTime = (record: Metadata, last: string | null): void => {
+  if (last === null || record.startedAt > last || (record.finishedAt !== null && record.finishedAt > last)) fail('INVALID_STORAGE');
+};
+
+const readStoredReport = (database: DatabaseSync, record: Metadata): ReadonlyReport => {
+  const row = database.prepare('SELECT report_json FROM slack_analysis_runs WHERE run_id = ?').get(record.runId);
+  if (typeof row?.report_json !== 'string' || Buffer.byteLength(row.report_json) > reportBytes
+    || hashReadonlyValue(row.report_json) !== record.reportHash) fail('INVALID_STORAGE');
+  const parsed = checkedReport(JSON.parse(row.report_json));
+  if (parsed.text !== row.report_json) fail('INVALID_STORAGE'); return parsed.report;
+};
+
+/** 읽기 전용 트랜잭션에서 현재 요청의 revision만 조회한다. 목록 조회는 보고서 본문을 읽지 않는다. */
+export const prepareSlackAnalysisReview = (database: DatabaseSync, path: string, now: Date) => {
+  const last = validateLedgerHeader(database, `os-user:${process.getuid?.()}`, hashReadonlyValue(path));
+  const at = nowIso(now);
+  if (last !== null && at < last) fail('TIME_REVERSED');
+  const query = database.prepare(`SELECT ${columns} FROM slack_analysis_runs
+    WHERE workspace_id = ? AND channel_id = ? AND message_ts = ? AND revision = ?`);
+  return {
+    find: (request: RevisionKey): SlackAnalysisRecord | null => {
+      const row = query.get(request.workspaceId, request.channelId, request.messageTs, request.revision);
+      if (!row) return null;
+      const metadata = validateMetadata(row);
+      validateLedgerTime(metadata, last);
+      return { ...metadata, report: null };
+    },
+    report: (record: SlackAnalysisRecord): ReadonlyReport | null => record.status === 'REPORTED' && record.expiresAt > at
+      ? readStoredReport(database, record) : null,
+  };
+};
+
 /** Independent local ledger. The parent holds its runtime lease; this adapter never connects to Slack or a model. */
 export class SqliteSlackAnalysisStore {
   private readonly database: DatabaseSync;
@@ -304,11 +352,7 @@ export class SqliteSlackAnalysisStore {
   }
   private snapshot(record: Metadata, at: string): SlackAnalysisRecord {
     if (record.status !== 'REPORTED' || record.expiresAt <= at) return { ...record, report: null };
-    const row = this.database.prepare('SELECT report_json FROM slack_analysis_runs WHERE run_id = ?').get(record.runId);
-    if (typeof row?.report_json !== 'string' || Buffer.byteLength(row.report_json) > reportBytes
-      || hashReadonlyValue(row.report_json) !== record.reportHash) fail('INVALID_STORAGE');
-    const parsed = checkedReport(JSON.parse(row.report_json));
-    if (parsed.text !== row.report_json) fail('INVALID_STORAGE'); return { ...record, report: parsed.report };
+    return { ...record, report: readStoredReport(this.database, record) };
   }
   private transaction<T>(at: string, action: () => T, expire = true): T {
     if (this.closed) fail('STORE_CLOSED');
@@ -330,25 +374,13 @@ export class SqliteSlackAnalysisStore {
     return rows.length;
   }
   private validate(database: DatabaseSync): string | null {
-    if (database.prepare('PRAGMA application_id').get()?.application_id !== applicationId
-      || database.prepare('PRAGMA user_version').get()?.user_version !== 1
-      || database.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') fail('INVALID_STORAGE');
-    const objects = database.prepare("SELECT name, type, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all();
-    const expected = new Map([['slack_analysis_store', metaSchema], ['slack_analysis_runs', recordsSchema]]);
-    if (objects.length !== expected.size || objects.some(row => typeof row.name !== 'string' || row.type !== 'table' || typeof row.sql !== 'string'
-      || row.sql.replace(/\s+/gu, ' ').trim() !== expected.get(row.name)?.replace(/\s+/gu, ' ').trim())) fail('INVALID_STORAGE');
-    const rows = database.prepare('SELECT singleton, owner_id, location_hash, last_seen_at, metadata_hash FROM slack_analysis_store LIMIT 2').all();
-    const value = rows[0];
-    if (rows.length !== 1 || value!.singleton !== 1 || value!.owner_id !== this.owner || value!.location_hash !== this.location
-      || value!.last_seen_at !== null && !isTime(value!.last_seen_at)
-      || value!.metadata_hash !== hash([this.owner, this.location, value!.last_seen_at])) fail('INVALID_STORAGE');
+    const last = validateLedgerHeader(database, this.owner, this.location);
     // Constructor, recovery, and prune validate metadata only; expired report bytes are never parsed or hashed.
     for (const row of database.prepare(`SELECT ${columns} FROM slack_analysis_runs`).all()) {
       const record = validateMetadata(row);
-      if (value!.last_seen_at === null || record.startedAt > String(value!.last_seen_at)
-        || record.finishedAt !== null && record.finishedAt > String(value!.last_seen_at)) fail('INVALID_STORAGE');
+      validateLedgerTime(record, last);
     }
-    return value!.last_seen_at as string | null;
+    return last;
   }
   private protect(required: boolean): void {
     for (const parent of this.parents) if (!sameIdentity(parent.metadata, fs.lstatSync(parent.path)) || fs.realpathSync(parent.path) !== parent.path) fail('UNSAFE_PATH');

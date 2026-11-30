@@ -154,7 +154,9 @@ pnpm harness slack-list --env-file /absolute/private/path/slack.env --data-dir /
 pnpm harness slack-inspect <channel-id> <message-ts> --env-file /absolute/private/path/slack.env --data-dir /absolute/private/path/slack-data
 ```
 
-`package.json`의 `start`는 env·data 경로를 지정한 로컬 편의 스크립트입니다. 다른 환경에서는 위처럼 자신의 파일과 저장 위치를 명시한 `pnpm harness slack-listen` 명령을 사용합니다.
+`pnpm start`는 수신기와 로컬 멘션 검토 화면을 함께 시작합니다. 터미널에 **멘션 검토 화면**으로 표시되는 `http://127.0.0.1` 주소에서 `#` 뒤의 접근 키까지 포함해 브라우저로 여세요. 직접 실행할 때는 위 `slack-listen` 명령에 `--review`를 추가하면 됩니다. 화면을 닫아도 수신은 계속되고 수신기를 종료하면 주소도 닫힙니다. 다시 시작하면 새 주소를 사용하세요.
+
+페이지에는 현재 설정에서 볼 수 있는 최근 채널·리스트 멘션을 최대 100건까지 표시합니다. 항목을 선택하면 분석 상태와 유효한 초안이 보입니다. 초안은 복사하고 요약·사실·가설·추가 질문·한계는 펼쳐 볼 수 있습니다. 페이지를 보고 있는 동안 5초마다 목록과 선택 항목을 다시 조회합니다. 수신 또는 보고서의 보관 기한이 지나면 초안을 지우고, 이전 버전에서 기록한 채널 멘션은 당시 수신 대상을 확인할 수 있을 때 표시합니다.
 
 분석 설정과 native 바이너리의 정적 준비 검사를 마친 후 수신을 시작합니다. foreground로 동작하므로 터미널의 `Ctrl+C`로 종료할 수 있습니다. Slack 앱의 Socket Mode·읽기 scope·대상 채널 접근은 준비되어 있어야 합니다. 공개 채널 메시지는 `message.channels`를 구독하고 본인 `<@사용자ID>`를 필터링합니다. 앱 멘션인 `app_mention`과 구분합니다. [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), [채널 메시지 이벤트](https://docs.slack.dev/reference/events/message.channels/), [스레드 읽기 권한](https://docs.slack.dev/reference/methods/conversations.replies/)
 

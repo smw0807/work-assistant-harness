@@ -1,6 +1,6 @@
 # 스레드 답변 초안이 만들어지고 표시되기까지
 
-자동 분석을 켜면 Codex가 [채널 멘션](slack-intake.md) 또는 [리스트 댓글 멘션](slack-list-mentions.md)이 속한 스레드를 근거로 한국어 보고서를 작성한다. 리스트를 포함하려면 `SLACK_LIST_ANALYSIS_ENABLED=true`를 함께 설정한다. **답변 초안은 보고서의 `answerDraft` 필드**다. 사용자가 `slack-inspect`에서 읽는 시점이 이 흐름의 끝이다. Slack 게시에는 아래에 설명한 별도의 고정 문구 시험 경로가 있다.
+자동 분석을 켜면 Codex가 [채널 멘션](slack-intake.md) 또는 [리스트 댓글 멘션](slack-list-mentions.md)이 속한 스레드를 근거로 한국어 보고서를 작성한다. 리스트를 포함하려면 `SLACK_LIST_ANALYSIS_ENABLED=true`를 함께 설정한다. **답변 초안은 보고서의 `answerDraft` 필드**다. 사용자는 로컬 웹 화면이나 `slack-inspect`에서 초안을 검토한다. Slack 게시에는 아래에 설명한 별도의 고정 문구 시험 경로가 있다.
 
 ## 초안 한 건의 생성 순서
 
@@ -11,6 +11,8 @@
 5. **검토할 결과를 보관한다.** 서비스는 저장 직전 수신 기록과 입력 해시를 다시 확인하고 채널 분석에서는 소켓 연결 상태도 확인한다. 통과하면 `SqliteSlackAnalysisStore.finish`가 요약·사실·가설·초안·질문·한계를 `<data-dir>/slack-analysis.sqlite`에 `REPORTED`로 기록한다. 보고서 본문은 수신 기록 보관 기한과 분석 시작 후 24시간 중 먼저 오는 시점에 만료된다. [저장과 만료 처리](../../src/adapters/sqlite-slack-analysis.ts)
 
 ## 내 초안 찾기
+
+`pnpm start`의 **멘션 검토 화면** 주소를 열고 최근 멘션을 선택한다. 화면에서 초안을 복사하거나 근거를 펼칠 수 있다. 조회 worker가 현재 수신 범위와 보관 기한을 확인한 뒤 선택한 멘션의 검증된 보고서를 제공한다. [읽기 전용 조회](../../src/adapters/slack-review-data.ts)
 
 수신 때 사용한 설정과 데이터 디렉터리로 `slack-list`를 실행해 요청의 `channelId`와 `messageTs`를 찾는다. 이 두 값을 `slack-inspect`에 넘긴다. 스레드 답글에서 멘션됐다면 **멘션 메시지의 시각**인 `messageTs`와 루트의 `threadTs`가 다를 수 있다.
 

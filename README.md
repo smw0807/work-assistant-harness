@@ -1,6 +1,6 @@
 # work-assistant-harness
 
-Slack에서 본인 멘션과 해당 스레드를 수집하고, 기존 Codex 연결로 분석한 결과를 로컬에서 확인하는 업무 하네스입니다. TypeScript·NestJS application context 기반이며 웹 UI 없이 터미널 CLI로 실행합니다.
+Slack에서 본인 멘션과 해당 스레드를 수집하고, 기존 Codex 연결로 분석한 결과를 로컬에서 확인하는 업무 하네스입니다. TypeScript·NestJS 기반 CLI로 수신기를 실행하고, 브라우저에서 멘션과 답변 초안을 검토할 수 있습니다.
 
 멘션 자동 분석은 Slack 문맥으로 요약·사실·가설·답변 초안을 만듭니다. 회사 코드 조사·파일 적용은 별도 명령과 승인으로 분리되며, 자동 Slack 답장이나 Git push는 수행하지 않습니다.
 
@@ -57,7 +57,7 @@ pnpm harness inspect <task-id> --data-dir /private/tmp/harness-demo-data
 아래 자리표시자를 준비한 파일·데이터 경로로 바꿉니다.
 
 ```sh
-pnpm harness slack-listen --env-file /absolute/private/slack.env --data-dir /absolute/private/slack-data
+pnpm harness slack-listen --review --env-file /absolute/private/slack.env --data-dir /absolute/private/slack-data
 ```
 
 터미널에서 실행 상태를 유지하며 `Ctrl+C`로 종료합니다. `pnpm start`는 `package.json`의 `start` 스크립트에서 `--env-file`로 지정한 파일을 읽습니다. 회전형 앱 토큰을 쓰면 같은 파일에 갱신 정보를 설정하세요. 같은 파일에 `SLACK_LIST_ID`를 여러 줄 쓰면 마지막 값이 적용되므로 모든 ID를 한 줄에 넣고 재시작하세요. [앱 토큰 자동 갱신](docs/guides/slack.md#앱-토큰-자동-갱신)
@@ -66,7 +66,9 @@ pnpm harness slack-listen --env-file /absolute/private/slack.env --data-dir /abs
 
 ### 3. 로컬 결과 확인
 
-다른 터미널에서 같은 설정과 데이터 경로를 사용합니다.
+`pnpm start`를 실행하고 터미널에 **멘션 검토 화면**으로 표시된 주소 전체를 브라우저에서 여세요. 최근 멘션을 선택하면 답변 초안을 읽고 복사하거나 요약·근거·추가 질문을 펼쳐 볼 수 있습니다. 목록과 선택한 초안은 페이지가 열려 있는 동안 자동으로 갱신됩니다. 주소는 이 컴퓨터에서 해당 수신기가 실행되는 동안 유효합니다.
+
+터미널에서도 같은 설정과 데이터 경로로 조회할 수 있습니다.
 
 ```sh
 pnpm harness slack-list --env-file /absolute/private/slack.env --data-dir /absolute/private/slack-data

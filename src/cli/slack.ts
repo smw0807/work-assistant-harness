@@ -14,6 +14,7 @@ import { prepareSlackAppTokenDirectory } from '../adapters/slack-app-token-store
 import { runSlackAnalysisPair } from './slack-analysis-supervisor.js';
 import { appendSlackAnalysisResults } from './slack-analysis-results.js';
 import { hasSlackSourceMigration } from '../adapters/slack-source-metadata.js';
+import { launchSlackReview } from './slack-review-process.js';
 
 export interface SlackWorkerOptions {
   command: 'slack-replay' | 'slack-list' | 'slack-inspect' | 'slack-listen';
@@ -28,9 +29,9 @@ export interface SlackWorkerOptions {
   appTokenDirectory?: string;
 }
 
-export const slackUsage = 'pnpm harness slack-replay [--events <synthetic-json>] [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-list [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-inspect <channel-or-list-id> <message-ts> [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-listen (--config <json> | --env | --env-file <private-env>) [--data-dir <private-directory>]';
+export const slackUsage = 'pnpm harness slack-replay [--events <synthetic-json>] [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-list [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-inspect <channel-or-list-id> <message-ts> [--config <json> | --env | --env-file <private-env>] [--data-dir <private-directory>]\npnpm harness slack-listen (--config <json> | --env | --env-file <private-env>) [--data-dir <private-directory>] [--review]';
 
-interface ParsedArguments { options: SlackWorkerOptions; environment: SlackEnvironmentSettings | null }
+interface ParsedArguments { options: SlackWorkerOptions; environment: SlackEnvironmentSettings | null; review: boolean }
 const parseArguments = async (args: string[], sourceRoot: string): Promise<ParsedArguments> => {
   const command = args.shift();
   if (command !== 'slack-replay' && command !== 'slack-list' && command !== 'slack-inspect' && command !== 'slack-listen') {
@@ -44,8 +45,8 @@ const parseArguments = async (args: string[], sourceRoot: string): Promise<Parse
   const flags = new Map<string, string>();
   while (args.length > 0) {
     const flag = args.shift() ?? '';
-    if (flag === '--env') {
-      if (flags.has(flag)) throw new HarnessError('INVALID_ARGUMENTS');
+    if (flag === '--env' || flag === '--review') {
+      if (flags.has(flag) || (flag === '--review' && command !== 'slack-listen')) throw new HarnessError('INVALID_ARGUMENTS');
       flags.set(flag, ''); continue;
     }
     const value = args.shift();
@@ -69,13 +70,13 @@ const parseArguments = async (args: string[], sourceRoot: string): Promise<Parse
     ? await assertSafeEventFile(flags.get('--events') ?? join(sourceRoot, 'fixtures', 'slack', 'receive.json')) : '';
   const dataDirectory = await prepareDataDirectory(flags.get('--data-dir') ?? defaultDataDirectory(), sourceRoot);
   return { options: { command, sourceRoot, dataDirectory, config, eventsPath, channelId, messageTs,
-    ...(environment?.analysisConfigPath ? { analysisConfigPath: environment.analysisConfigPath } : {}) }, environment };
+    ...(environment?.analysisConfigPath ? { analysisConfigPath: environment.analysisConfigPath } : {}) }, environment, review: flags.has('--review') };
 };
 
 export const runSlackCommand = async (args: string[]): Promise<void> => {
   process.umask(0o077);
   const sourceRoot = await realpath(resolve(dirname(fileURLToPath(import.meta.url)), '../../..'));
-  const { options, environment } = await parseArguments(args, sourceRoot);
+  const { options, environment, review } = await parseArguments(args, sourceRoot);
   const live = options.command === 'slack-listen';
   const receiverEnvironment: Record<string, string> = { LANG: 'C.UTF-8', TZ: 'UTC' };
   let appTokenDirectory: string | undefined;
@@ -117,6 +118,7 @@ export const runSlackCommand = async (args: string[]): Promise<void> => {
     } else requiresLease = true;
   }
   const releaseLease = requiresLease ? acquireRuntimeLease(options.dataDirectory) : () => {};
+  let stopReview: (() => Promise<void>) | undefined;
   try {
     const executable = await realpath(process.execPath);
     const permissions = ['--permission', safeReadFlag(sourceRoot), safeReadFlag(options.dataDirectory), `--allow-fs-write=${options.dataDirectory}`];
@@ -138,6 +140,7 @@ export const runSlackCommand = async (args: string[]): Promise<void> => {
       process.stdout.write(appendSlackAnalysisResults(output, options));
       return;
     }
+    if (review) stopReview = launchSlackReview(executable, sourceRoot, options.dataDirectory, options.config);
     if (analysisConfigPath) {
       await runSlackAnalysisPair(executable, workerArgs,
         [join(sourceRoot, 'dist', 'src', 'cli', 'slack-analysis-worker.js'), JSON.stringify(options)], sourceRoot, receiverEnvironment);
@@ -161,6 +164,6 @@ export const runSlackCommand = async (args: string[]): Promise<void> => {
     const stderr = error instanceof Error && 'stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : '';
     throw new HarnessError(/^[A-Z][A-Z0-9_]{1,80}$/.test(stderr) ? stderr : 'SLACK_RECEIVER_FAILED');
   } finally {
-    releaseLease();
+    try { await stopReview?.(); } finally { releaseLease(); }
   }
 };

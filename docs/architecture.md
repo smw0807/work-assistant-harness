@@ -30,7 +30,7 @@
   → Slack 수신 worker → inbox commit·ACK → 제한된 스레드 수집
   → 별도 분석 controller → Slack 입력 검증·revision별 단건 claim
   → 기존 Codex relay·broker·native sandbox → 응답·근거 검증
-  → private 분석 DB → slack-list / slack-inspect 로컬 조회
+  → private 분석 DB → 로컬 웹 검토 화면 또는 slack-list / slack-inspect
 ```
 
 Slack 자동 분석은 `slack-listen --env` 또는 `--env-file <private-env>`에서 명시적으로 켠다. 부모가 기존 runtime lease를 유지하고 수신 worker와 분석 controller를 함께 감독한다. 분석 controller의 설정·native 바이너리 정적 검사가 끝난 뒤 수신을 시작하며, Slack 토큰은 수신 worker에만 전달한다. 분석은 현재 세션의 마스킹된 전체 문맥을 메모리로 전달받는다. 읽기 전용 inbox 연결로 수신 상태·입력 해시를 대조하고 별도 `slack-analysis.sqlite`에서 revision별 단건 claim·하루 시도 한도·보고서·무효화를 관리한다. ACK 경로와 모델 호출은 분리된다.

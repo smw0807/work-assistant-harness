@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>멘션 검토함 · Work Assistant</title>
+  <link rel="stylesheet" href="/review.css">
+  <script src="/review.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Work Assistant</div>
+      <span class="workspace-type">로컬 워크스페이스</span>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="page-heading">
+      <h1>멘션 검토함</h1>
+      <div class="refresh-tools">
+        <span id="sync-status" role="status">연결 중</span>
+        <button id="refresh" class="icon-button" type="button" title="지금 새로고침" aria-label="지금 새로고침">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 10a7.6 7.6 0 1 0-.6 5.7M19.5 5.5V10h-4.6"/></svg>
+        </button>
+      </div>
+    </div>
+    <p id="alert" class="alert" role="alert" hidden></p>
+    <div class="workspace">
+      <section class="inbox" aria-labelledby="inbox-heading">
+        <header class="inbox-heading">
+          <div class="section-heading"><h2 id="inbox-heading">최근 멘션</h2><span id="mention-count" aria-label="멘션 수">0</span></div>
+          <div id="filters" class="filters" role="group" aria-label="멘션 유형">
+            <button type="button" data-kind="all" aria-pressed="true">전체</button>
+            <button type="button" data-kind="channel" aria-pressed="false">채널</button>
+            <button type="button" data-kind="list" aria-pressed="false">리스트</button>
+          </div>
+        </header>
+        <div class="feed">
+          <ul id="mentions" aria-label="최근 멘션 목록"></ul>
+          <p id="list-empty" class="list-empty">멘션을 불러오는 중입니다.</p>
+        </div>
+      </section>
+      <section class="detail" aria-label="선택한 멘션">
+        <div id="detail-empty" class="empty-state">
+          <div class="empty-glyph" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 10h28a2 2 0 0 1 2 2v22a2 2 0 0 1-2 2H20l-9 6v-6H9a2 2 0 0 1-2-2V12a2 2 0 0 1 2-2Z"/><path d="M15 19h16m-16 7h11"/></svg></div>
+          <h2 id="empty-title">멘션을 불러오는 중입니다</h2>
+          <p id="empty-description"></p>
+        </div>
+        <article id="reader" hidden>
+          <header class="reader-heading">
+            <div><p id="mention-label" class="mention-label"></p><h2 id="draft-heading" tabindex="-1">답변 초안</h2></div>
+            <span id="detail-status" class="badge"></span>
+          </header>
+          <p id="mention-date" class="mention-date"></p>
+          <div id="report" hidden>
+            <div class="draft-card">
+              <p id="draft"></p>
+              <div class="copy-row">
+                <span id="copy-status" role="status"></span>
+                <button type="button" id="copy">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15.5 5V4.5A1.5 1.5 0 0 0 14 3H5a2 2 0 0 0-2 2v10a1.5 1.5 0 0 0 1.5 1.5H5"/></svg>
+                  초안 복사
+                </button>
+              </div>
+            </div>
+            <div class="disclosures" id="disclosures"></div>
+          </div>
+          <div id="detail-notice" class="notice"><h3 id="notice-title">초안을 불러오는 중입니다</h3><p id="notice-description"></p></div>
+        </article>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

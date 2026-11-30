@@ -29,7 +29,7 @@ const channelRows = `SELECT r.workspace_id, r.channel_id, NULL AS item_id, NULL 
   WHERE r.payload IS NOT NULL AND r.workspace_id = ? AND r.expires_at > ?`;
 const listRows = `SELECT workspace_id, list_id AS channel_id, item_id, thread_ts, message_ts, payload, expires_at, received_at
   FROM slack_list_analysis_requests WHERE payload IS NOT NULL AND workspace_id = ? AND expires_at > ? AND target_id = ?`;
-const readRecord = (row: Record<string, unknown> | undefined): SlackAnalysisSourceItem | null => {
+export const readSlackAnalysisSourceRow = (row: Record<string, unknown> | undefined): SlackAnalysisSourceItem | null => {
   if (!row) return null;
   if (typeof row.payload !== 'string' || Buffer.byteLength(row.payload) > 8192
     || !timestamp(row.expires_at) || !timestamp(row.received_at)) return fail();
@@ -89,7 +89,7 @@ export class SqliteSlackAnalysisSource implements SlackAnalysisSource {
     }
     if (!queries.length) return;
     const sql = `SELECT * FROM (${queries.join(' UNION ALL ')}) ORDER BY received_at, message_ts, channel_id`;
-    for (const row of this.database.prepare(sql).iterate(...params)) yield readRecord(row)!;
+    for (const row of this.database.prepare(sql).iterate(...params)) yield readSlackAnalysisSourceRow(row)!;
   }
   find(workspaceId: string, channelId: string, messageTs: string, now: Date): SlackAnalysisSourceItem | null {
     if (workspaceId !== this.config.workspaceId) return null;
@@ -97,10 +97,10 @@ export class SqliteSlackAnalysisSource implements SlackAnalysisSource {
     if (this.config.listAnalysisEnabled && getSlackListIds(this.config).includes(channelId)) {
       const rows = this.database.prepare(`${listRows} AND list_id = ? AND message_ts = ? LIMIT 2`)
         .all(workspaceId, now.toISOString(), this.config.targetUserId, channelId, messageTs);
-      return rows.length === 1 ? readRecord(rows[0]) : null;
+      return rows.length === 1 ? readSlackAnalysisSourceRow(rows[0]) : null;
     }
     if (!this.config.channelIds.includes(channelId)) return null;
-    return readRecord(this.database.prepare(`${channelRows} AND r.channel_id = ? AND r.message_ts = ?`)
+    return readSlackAnalysisSourceRow(this.database.prepare(`${channelRows} AND r.channel_id = ? AND r.message_ts = ?`)
       .get(workspaceId, now.toISOString(), channelId, messageTs));
   }
   connection(): SlackConnectionState | null {

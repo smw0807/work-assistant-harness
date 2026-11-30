@@ -44,6 +44,7 @@ export class SqliteSlackInbox implements SlackInbox {
   private readonly listIds: readonly string[];
   private readonly sessionId = randomUUID();
   private readonly listAnalysis: SqliteSlackListAnalysis;
+  private hasChannelTarget: boolean;
 
   constructor(filePath: string, config: SlackReceiverConfig, private readonly onSnapshot?: (request: SlackCollectedRequest) => boolean | void) {
     if (!Number.isSafeInteger(config.maxPending) || config.maxPending < 1
@@ -81,8 +82,11 @@ export class SqliteSlackInbox implements SlackInbox {
         deleted INTEGER NOT NULL,
         payload TEXT,
         expires_at TEXT NOT NULL,
+        target_id TEXT,
         PRIMARY KEY(workspace_id, channel_id, message_ts)
       ) STRICT;
+      CREATE INDEX IF NOT EXISTS slack_recent_requests ON slack_requests(workspace_id,channel_id,expires_at)
+        WHERE payload IS NOT NULL;
       CREATE TABLE IF NOT EXISTS slack_connection (
         singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
         payload TEXT NOT NULL
@@ -119,6 +123,7 @@ export class SqliteSlackInbox implements SlackInbox {
     if (!hasSlackSourceMigration(this.database)) {
       this.transaction(() => migrateSlackSourceStorage(this.database, this.config));
     }
+    this.hasChannelTarget = this.channelTargetColumnExists();
   }
 
   /** 내보내기의 기준점, 항목/스레드 연결, 댓글 중복 키는 함께 커밋한다. */
@@ -330,12 +335,19 @@ export class SqliteSlackInbox implements SlackInbox {
 
   receive(input: SlackMessageChange, now: Date): 'accepted' | 'duplicate' | 'ignored' {
     if (!this.isAllowed(input)) return 'ignored';
+    // 기존 수신함은 다음 채널 이벤트를 쓸 때 확장한다. 과거 행의 멘션 대상은 추측하지 않는다.
+    if (!this.hasChannelTarget) {
+      this.transaction(() => {
+        if (!this.channelTargetColumnExists()) this.database.exec('ALTER TABLE slack_requests ADD COLUMN target_id TEXT');
+      });
+      this.hasChannelTarget = true;
+    }
     const event = { ...input, text: input.kind === 'deleted' ? '' : redactSlackText(input.text) };
     return this.transaction(() => {
       if (this.database.prepare('SELECT 1 FROM slack_inbox WHERE workspace_id = ? AND event_id = ?')
         .get(event.workspaceId, event.eventId)) return 'duplicate';
       const previous = this.database.prepare(`
-        SELECT revision, deleted, payload FROM slack_requests
+        SELECT revision, deleted, payload, target_id FROM slack_requests
         WHERE workspace_id = ? AND channel_id = ? AND message_ts = ?
       `).get(event.workspaceId, event.channelId, event.messageTs);
       const request = previous?.payload ? parsePayload<SlackCollectedRequest>(previous.payload) : null;
@@ -378,14 +390,16 @@ export class SqliteSlackInbox implements SlackInbox {
         failureCode: queueFull ? 'SLACK_INBOX_FULL' : event.kind === 'deleted' ? 'REQUEST_DELETED'
           : !event.mentionsTarget ? 'REQUEST_MENTION_REMOVED' : null,
       } : null;
+      const targetId = event.mentionsTarget ? this.config.targetUserId : previous?.target_id ?? null;
       this.database.prepare(`
-        INSERT INTO slack_requests(workspace_id, channel_id, message_ts, revision, deleted, payload, expires_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO slack_requests(workspace_id, channel_id, message_ts, revision, deleted, payload, expires_at, target_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(workspace_id, channel_id, message_ts) DO UPDATE SET
           revision = excluded.revision, deleted = excluded.deleted,
-          payload = excluded.payload, expires_at = excluded.expires_at, thread_timestamps = NULL
+          payload = excluded.payload, expires_at = excluded.expires_at, thread_timestamps = NULL, target_id = excluded.target_id
       `).run(event.workspaceId, event.channelId, event.messageTs, event.revision,
-        event.kind === 'deleted' ? 1 : 0, collected ? JSON.stringify(collected) : null, this.expiresAt(now));
+        event.kind === 'deleted' ? 1 : 0, collected ? JSON.stringify(collected) : null, this.expiresAt(now),
+        collected ? targetId : null);
       this.insertInbox(event, needsCollection ? {
         ...event, threadTs: collected?.threadTs ?? event.threadTs,
       } : null, now, queueFull ? 'SLACK_INBOX_FULL' : null);
@@ -480,7 +494,8 @@ export class SqliteSlackInbox implements SlackInbox {
         WHERE payload IS NOT NULL AND expires_at <= ?
       `).run(now.toISOString()).changes;
       const requests = this.database.prepare(`
-        UPDATE slack_requests SET payload = NULL, thread_timestamps = NULL WHERE payload IS NOT NULL AND expires_at <= ?
+        UPDATE slack_requests SET payload = NULL, thread_timestamps = NULL${this.hasChannelTarget ? ', target_id = NULL' : ''}
+        WHERE payload IS NOT NULL AND expires_at <= ?
       `).run(now.toISOString()).changes;
       // 조회용 메타데이터는 기한 후 지우고, event 중복 키와 revision/삭제 marker는 DB 수명 동안 유지한다.
       // 이 최소 marker를 지우면 오래된 Slack 재전달을 새 요청으로 받아들일 수 있다.
@@ -501,6 +516,10 @@ export class SqliteSlackInbox implements SlackInbox {
       && [event.messageTs, event.threadTs, event.revision].every(isSlackTimestamp)
       && typeof event.mentionsTarget === 'boolean'
       && typeof event.text === 'string' && Buffer.byteLength(event.text, 'utf8') <= 16_384;
+  }
+
+  private channelTargetColumnExists(): boolean {
+    return this.database.prepare('PRAGMA table_info(slack_requests)').all().some(column => column.name === 'target_id');
   }
 
   private expiresAt(now: Date): string {
@@ -564,7 +583,7 @@ export class SqliteSlackInbox implements SlackInbox {
           WHERE workspace_id = ? AND event_id = ?
         `).run(event.workspaceId, event.eventId);
         this.database.prepare(`
-          UPDATE slack_requests SET payload = NULL, thread_timestamps = NULL
+          UPDATE slack_requests SET payload = NULL, thread_timestamps = NULL${this.hasChannelTarget ? ', target_id = NULL' : ''}
           WHERE workspace_id = ? AND channel_id = ? AND message_ts = ? AND revision = ? AND expires_at <= ?
         `).run(event.workspaceId, event.channelId, event.messageTs, event.revision, now.toISOString());
         return;
