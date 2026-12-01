@@ -51,6 +51,44 @@ test('채널과 리스트는 반복 루트를 한 번 세어 200건을 전부 �
   }
 });
 
+const listThreadPages = (batches: number[][], replyCount = 6, latestReply = '11.000007') => {
+  const parent = { ...root, reply_count: replyCount, latest_reply: latestReply };
+  return batches.map((batch, index) => ({
+    ok: true, messages: [parent, ...batch.map(number => ({
+      ...reply, ts: `11.${String(number).padStart(6, '0')}`, text: number === 3 || number === 6 ? '<@UOWNER> 확인' : '대화',
+    }))],
+    has_more: index < batches.length - 1, response_metadata: { next_cursor: index < batches.length - 1 ? String(index + 1) : '' },
+  }));
+};
+
+test('리스트 답글 페이지가 오래된 묶음이나 최신 묶음부터 도착해도 메시지와 멘션을 시간순으로 반환한다', async () => {
+  const oldestFirst = [[2, 3], [4, 5], [6, 7]];
+  for (const batches of [oldestFirst, [...oldestFirst].reverse()]) {
+    const { thread, mentionTs } = await readPages(listThreadPages(batches)).result;
+    assert.equal(thread.complete, true);
+    assert.deepEqual(thread.messages.map(message => message.ts), [
+      root.ts, '11.000002', '11.000003', '11.000004', '11.000005', '11.000006', '11.000007',
+    ]);
+    assert.deepEqual(mentionTs, ['11.000003', '11.000006']);
+  }
+});
+
+test('리스트 페이지 내부 역순, 페이지 범위 겹침·중복·방향 전환과 루트 집계 불일치는 차단한다', async () => {
+  const newestFirst = [[6, 7], [4, 5], [2, 3]];
+  for (const pages of [
+    listThreadPages([[6, 7], [5, 4], [2, 3]]),
+    listThreadPages([[5, 6, 7], [3, 4, 5], [2]]),
+    listThreadPages([[4, 7], [5, 6], [2, 3]]),
+    listThreadPages([[4, 5], [2, 3], [6, 7]]),
+    listThreadPages(newestFirst, 7),
+    listThreadPages(newestFirst, 6, '11.000003'),
+  ]) {
+    assert.deepEqual(await readPages(pages).result, {
+      thread: { messages: [], complete: false, reason: 'SLACK_INVALID_RESPONSE' }, mentionTs: [],
+    });
+  }
+});
+
 test('등록한 파일 대화의 루트와 모든 답글을 순서대로 보존하고 직접 멘션만 식별한다', async () => {
   const parent = { ...root, reply_count: 5, latest_reply: '11.000006',
     list_record: { record: { record_id: itemId, fields: [{ text: '비공개 열 내용' }] } } };
@@ -88,6 +126,44 @@ test('등록한 파일 대화의 루트와 모든 답글을 순서대로 보존�
     assert.equal(url.searchParams.has('oldest'), false);
   }
   assert.equal(urls[1]!.searchParams.get('cursor'), 'next+/=');
+});
+
+test('메시지 참조와 표시 문구를 순서대로 보존하고 직접 사용자 멘션만 식별한다', async () => {
+  const reference = { type: 'message_mention', channel_id: 'COTHER', message_ts: '10.000001', author_id: target };
+  const labeledReference = { ...reference, message_ts: '10.000002', text: '<@UOWNER> 이전 논의',
+    url: 'https://example.invalid/linked-message' };
+  const context = { ...reply, text: '<@UOWNER> 알림용 문구', blocks: [{ type: 'rich_text', elements: [
+    { type: 'rich_text_section', elements: [{ type: 'text', text: '참고 ' }, labeledReference] },
+  ] }] };
+  const mention = { ...reply, ts: '11.000003', text: '확인 요청', blocks: [{ type: 'rich_text', elements: [
+    { type: 'rich_text_section', elements: [{ type: 'user', user_id: target }, { type: 'text', text: ' ' }, reference,
+      { type: 'text', text: ' 확인해 주세요.' }] },
+  ] }] };
+  const { urls, result } = readPages([{ ok: true, messages: [{ ...root, reply_count: 2 }, context, mention] }]);
+  const snapshot = await result;
+  assert.equal(snapshot.thread.complete, true);
+  assert.deepEqual(snapshot.thread.messages.map(message => message.text), [
+    root.text, '참고 [Slack 메시지 COTHER/10.000002] <@UOWNER> 이전 논의', '<@UOWNER> [Slack 메시지 COTHER/10.000001] 확인해 주세요.',
+  ]);
+  assert.deepEqual(snapshot.mentionTs, [mention.ts]);
+  assert.equal(urls.length, 1);
+  assert.equal(urls[0]!.origin + urls[0]!.pathname, 'https://slack.com/api/conversations.replies');
+  assert.equal(urls[0]!.searchParams.get('ts'), root.ts);
+  assert.equal(urls[0]!.searchParams.get('channel'), 'CSYNTH');
+});
+
+test('메시지 참조의 필수 속성이 없거나 잘못되면 알림용 본문이 있어도 부분 스레드를 반환하지 않는다', async () => {
+  for (const fields of [
+    { channel_id: 'COTHER' }, { message_ts: '10.000001' },
+    { channel_id: 'C/OTHER', message_ts: '10.000001' }, { channel_id: 'COTHER', message_ts: 'not-a-timestamp' },
+    { channel_id: 'COTHER', message_ts: '10.000001', text: 3 },
+  ]) {
+    const message = { ...reply, blocks: [{ type: 'rich_text', elements: [
+      { type: 'rich_text_section', elements: [{ type: 'message_mention', ...fields }] },
+    ] }] };
+    const { result } = readPages([{ ok: true, messages: [root, message] }]);
+    assert.deepEqual(await result, { thread: { complete: false, reason: 'SLACK_LIST_EXPORT_SCHEMA', messages: [] }, mentionTs: [] });
+  }
 });
 
 test('다른 항목·루트, 누락, 중복, 삭제와 읽기 실패에서 부분 근거를 반환하지 않는다', async () => {

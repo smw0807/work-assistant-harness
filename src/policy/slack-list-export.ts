@@ -66,6 +66,14 @@ const richComment = (blocks: unknown, targetUserId: string, source: 'blocks' | '
             fragment = element['text'] === undefined ? url : `<${url}|${messageText(element['text'])}>`;
             break;
           }
+          case 'message_mention': {
+            const channelId = id(element['channel_id']);
+            const messageTs = element['message_ts'];
+            if (!isSlackTimestamp(messageTs)) return invalid();
+            const label = element['text'] === undefined ? '' : messageText(element['text']);
+            fragment = `[Slack 메시지 ${channelId}/${messageTs}]` + (label ? ` ${label}` : '');
+            break;
+          }
           case 'emoji': {
             const name = element['name'];
             if (typeof name !== 'string' || !/^[a-zA-Z0-9_+-]{1,128}$/.test(name)) return invalid();

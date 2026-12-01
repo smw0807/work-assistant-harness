@@ -83,6 +83,13 @@ const threadPageCursor = (response: Record<string, unknown>): string => {
   return raw?.trim() ?? '';
 };
 
+type ReplyPageRange = { firstTs: string; lastTs: string };
+const replyPageDirection = (previous: ReplyPageRange, current: ReplyPageRange): 'older' | 'newer' | null => {
+  if (compareSlackTimestamps(current.firstTs, previous.lastTs) > 0) return 'newer';
+  if (compareSlackTimestamps(current.lastTs, previous.firstTs) < 0) return 'older';
+  return null;
+};
+
 const parseListReplyPage = (response: Record<string, unknown>, channel: string, threadTs: string, oldest: string) => {
   if (!Array.isArray(response.messages) || response.messages.length > listReplyPageSize + 1) {
     throw new HarnessError('SLACK_INVALID_RESPONSE');
@@ -261,6 +268,8 @@ export class SlackReadClient {
     const parameters = new URLSearchParams({ channel, ts: threadTs, limit: String(pageSize) });
     let replyCount: number | undefined;
     let latestReply: string | undefined;
+    let previousListPage: ReplyPageRange | undefined;
+    let listPageDirection: 'older' | 'newer' | undefined;
     let totalBytes = 2;
     if (signal?.aborted) return incomplete('SLACK_REQUEST_CANCELLED');
     if (totalBytes > limits.maxBytes) return incomplete('SLACK_THREAD_BYTE_LIMIT');
@@ -272,6 +281,7 @@ export class SlackReadClient {
           return incomplete('SLACK_INVALID_RESPONSE');
         }
         const cursor = threadPageCursor(response);
+        const firstReplyIndex = Math.max(1, messages.length);
         for (const [index, raw] of response.messages.entries()) {
           if (!isRecord(raw) || (raw.channel !== undefined && raw.channel !== channel)
             || (list && !matchesListItem(raw, list.listId, list.itemId))) return incomplete('SLACK_INVALID_RESPONSE');
@@ -293,8 +303,9 @@ export class SlackReadClient {
             }
             replyCount = count;
             latestReply = raw.latest_reply;
-          } else if (compareSlackTimestamps(message.ts, messages.at(-1)!.ts) <= 0) {
-            return incomplete('SLACK_INVALID_RESPONSE');
+          } else {
+            const previousTs = list && messages.length === firstReplyIndex ? threadTs : messages.at(-1)!.ts;
+            if (compareSlackTimestamps(message.ts, previousTs) <= 0) return incomplete('SLACK_INVALID_RESPONSE');
           }
           if (messages.length >= limits.maxMessages) return incomplete('SLACK_THREAD_MESSAGE_LIMIT');
           totalBytes += Buffer.byteLength(JSON.stringify(message)) + (messages.length ? 1 : 0);
@@ -302,8 +313,22 @@ export class SlackReadClient {
           messages.push(message);
           if (mentionsTarget) mentionTs.push(message.ts);
         }
+        // 리스트는 최신 페이지부터 올 수 있지만, 각 페이지 안의 답글은 시간순이고 페이지끼리 겹치지 않는다.
+        if (list && messages.length > firstReplyIndex) {
+          const range = { firstTs: messages[firstReplyIndex]!.ts, lastTs: messages.at(-1)!.ts };
+          if (previousListPage) {
+            const direction = replyPageDirection(previousListPage, range);
+            if (!direction || (listPageDirection && direction !== listPageDirection)) return incomplete('SLACK_INVALID_RESPONSE');
+            listPageDirection = direction;
+          }
+          previousListPage = range;
+        }
         if (!cursor) {
           if (response.has_more === true) return incomplete('SLACK_THREAD_MISSING_CURSOR');
+          if (listPageDirection === 'older') {
+            messages.sort((a, b) => compareSlackTimestamps(a.ts, b.ts));
+            mentionTs.sort(compareSlackTimestamps);
+          }
           if (!messages.length || (replyCount !== undefined && replyCount !== messages.length - 1)
             || (latestReply !== undefined && latestReply !== messages.at(-1)?.ts)) return incomplete('SLACK_INVALID_RESPONSE');
           return { thread: { messages, complete: true, reason: null }, mentionTs };
