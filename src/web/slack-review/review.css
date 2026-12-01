@@ -76,6 +76,10 @@ h1 { font-size: clamp(1.95rem, 3.4vw, 2.75rem); letter-spacing: -.065em; line-he
 .mention-label { color: var(--plum); font-size: .875rem; font-weight: 620; overflow-wrap: anywhere; margin-bottom: .55rem; }
 .reader-heading h2 { font-size: clamp(1.6rem, 2.6vw, 2.1rem); font-weight: 720; line-height: 1.25; letter-spacing: -.06em; }
 .mention-date { margin-top: .7rem; font-size: .875rem; color: var(--muted); }
+.detail-json { margin-top: 1rem; }
+.detail-json summary { width: fit-content; cursor: pointer; padding: .45rem .75rem; border: 1px solid var(--line); border-radius: .45rem; color: var(--plum); font-size: .875rem; font-weight: 600; }
+.detail-json summary:hover { background: var(--plum-light); }
+.detail-json pre { max-height: 26rem; overflow: auto; margin: .65rem 0 0; padding: 1rem; border: 1px solid var(--line); border-radius: .45rem; background: #f8f9fa; font: .875rem/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .draft-card, .notice { margin: 1.7rem 0 1.25rem; padding: clamp(1.1rem, 2.5vw, 1.8rem); border: 1px solid #e1d9e4; border-top: 3px solid #80558b; border-radius: .55rem; background: #fcfafc; }
 #draft { line-height: 1.85; font-size: 1.0625rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .copy-row { justify-content: flex-end; gap: .65rem; margin-top: 1.25rem; }

@@ -96,10 +96,12 @@ const showEmpty = (title, description = '') => {
   byId('empty-title').textContent = title;
   byId('empty-description').textContent = description;
 };
-const clearReport = () => {
+const clearDetail = () => {
   window.clearTimeout(expiryTimer);
   draftDeadline = 0;
   detailSignature = '';
+  byId('detail-json').hidden = true;
+  byId('detail-json-content').textContent = '';
   byId('report').hidden = true;
   byId('copy').disabled = true;
   byId('copy-status').textContent = '';
@@ -198,17 +200,21 @@ const showDetail = detail => {
   const deadline = Date.parse(detail.expiresAt);
   selectedExpiresAt = Number.isFinite(deadline) ? deadline : 0;
   const available = detail.mention.status === 'REPORTED' && detail.report && deadline > Date.now();
+  // 응답을 받은 사이 기한이 지난 보고서는 JSON 보기에서도 제외한다.
+  const json = detail.report && !available ? '' : JSON.stringify(detail, null, 2);
+  if (json && detailSignature === json) return;
+  clearDetail();
+  if (json) {
+    detailSignature = json;
+    byId('detail-json-content').textContent = json;
+    byId('detail-json').hidden = false;
+  }
   if (!available) {
-    clearReport();
     const status = detail.mention.status === 'REPORTED' && deadline <= Date.now() ? 'EXPIRED' : detail.mention.status;
     setBadge(byId('detail-status'), status);
     showNotice(statusInfo(status)[2], reasons.get(detail.reason) || detail.reason || '');
     return;
   }
-  const signature = JSON.stringify(detail);
-  if (detailSignature === signature) return;
-  clearReport();
-  detailSignature = signature;
   draftDeadline = deadline;
   byId('draft').textContent = detail.report.answerDraft;
   byId('copy').disabled = false;
@@ -220,7 +226,7 @@ const showDetail = detail => {
   ];
   byId('disclosures').replaceChildren(...sections.filter(([, content]) => content.length).map(([title, content]) => disclosure(title, content)));
   expiryTimer = window.setTimeout(() => {
-    clearReport();
+    clearDetail();
     setBadge(byId('detail-status'), 'EXPIRED');
     showNotice(statusInfo('EXPIRED')[2]);
   }, Math.max(0, deadline - Date.now()));
@@ -228,12 +234,14 @@ const showDetail = detail => {
 
 const loadSelected = async mention => {
   const version = ++detailVersion;
-  const changed = !selected || keyOf(selected) !== keyOf(mention) || selected.status !== mention.status;
+  const sameMention = selected && keyOf(selected) === keyOf(mention);
+  const changed = !sameMention || selected.status !== mention.status;
+  if (!sameMention) byId('detail-json').open = false;
   selected = mention;
   removedNotice = '';
   if (changed || byId('reader').hidden) {
     if (changed) selectedExpiresAt = 0;
-    clearReport();
+    clearDetail();
     showHeading(mention);
     showNotice('초안을 확인하고 있어요');
   }
@@ -246,7 +254,7 @@ const loadSelected = async mention => {
     showDetail(detail);
   } catch (error) {
     if (version !== detailVersion) return;
-    clearReport();
+    clearDetail();
     byId('detail-status').textContent = '조회 불가';
     byId('detail-status').dataset.tone = 'warn';
     const message = error.message === 'ACCESS' ? accessMessage : '다음 갱신에서 다시 확인합니다.';
@@ -266,7 +274,7 @@ const selectVisible = (filterChanged = false) => {
   if (next) return loadSelected(next);
   ++detailVersion;
   selected = null;
-  clearReport();
+  clearDetail();
   renderList();
   if (removedNotice) showEmpty(removedNotice, visible.length ? '목록에서 다른 멘션을 선택해 주세요.' : '');
   else showEmpty('검토할 멘션이 없어요', filter === 'all' ? '새 멘션이 수신되면 이곳에 표시됩니다.' : '다른 유형을 선택해 주세요.');
@@ -286,7 +294,7 @@ const reload = async () => {
   } catch (error) {
     if (version !== listVersion) return;
     ++detailVersion;
-    clearReport();
+    clearDetail();
     mentions = [];
     renderList();
     byId('list-empty').textContent = '목록을 불러오지 못했어요.';
@@ -317,7 +325,7 @@ byId('mentions').addEventListener('click', event => {
 byId('refresh').addEventListener('click', reload);
 byId('copy').addEventListener('click', async () => {
   if (draftDeadline <= Date.now()) {
-    clearReport();
+    clearDetail();
     setBadge(byId('detail-status'), 'EXPIRED');
     showNotice(statusInfo('EXPIRED')[2]);
     return;
@@ -335,7 +343,7 @@ const suspend = () => {
   ++listVersion;
   ++detailVersion;
   window.clearTimeout(pollTimer);
-  clearReport();
+  clearDetail();
   if (selected) showNotice('초안을 확인하고 있어요');
 };
 document.addEventListener('visibilitychange', () => {
